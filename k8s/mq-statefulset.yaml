@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mq
+  namespace: dd-ibm-mq
+spec:
+  serviceName: mq
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mq
+  template:
+    metadata:
+      labels:
+        app: mq
+      annotations:
+        ad.datadoghq.com/mq.check_names: '["ibm_mq"]'
+        ad.datadoghq.com/mq.init_configs: '[{}]'
+        ad.datadoghq.com/mq.instances: >-
+          [{"channel":"DEV.APP.SVRCONN","queue_manager":"QM1","host":"%%host%%","port":"1414","queues":["DEV.QUEUE.1"],"username":"app","password":"%%env_MQ_APP_PASSWORD%%"}]
+        ad.datadoghq.com/mq.logs: '[{"source":"ibm_mq","service":"ibm-mq"}]'
+    spec:
+      securityContext:
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: mq
+          image: icr.io/ibm-messaging/mq:latest
+          ports:
+            - containerPort: 1414
+              name: mq
+            - containerPort: 9443
+              name: web
+          env:
+            - name: LICENSE
+              value: accept
+            - name: MQ_QMGR_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_QUEUE_MANAGER
+            - name: MQ_APP_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_APP_USER
+            - name: MQ_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mq-demo-secrets
+                  key: MQ_APP_PASSWORD
+            - name: MQ_ENABLE_METRICS
+              value: "true"
+          volumeMounts:
+            - name: mq-data
+              mountPath: /mnt/mqm
+  volumeClaimTemplates:
+    - metadata:
+        name: mq-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

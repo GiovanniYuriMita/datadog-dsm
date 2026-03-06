@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: producer
+  namespace: dd-ibm-mq
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: producer
+  template:
+    metadata:
+      labels:
+        app: producer
+      annotations:
+        ad.datadoghq.com/producer.logs: '[{"source":"dotnet","service":"mq-producer"}]'
+    spec:
+      containers:
+        - name: producer
+          image: giovanniyurimita/dd-ibm-mq:producer-20260306-1638
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MQ_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_HOST
+            - name: MQ_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_PORT
+            - name: MQ_CHANNEL
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_CHANNEL
+            - name: MQ_QUEUE_MANAGER
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_QUEUE_MANAGER
+            - name: MQ_APP_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: MQ_APP_USER
+            - name: MQ_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mq-demo-secrets
+                  key: MQ_APP_PASSWORD
+            - name: DD_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: DD_ENV
+            - name: DD_SERVICE
+              value: mq-producer
+            - name: DD_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: DD_VERSION
+            - name: DD_DATA_STREAMS_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: mq-demo-config
+                  key: DD_DATA_STREAMS_ENABLED
+            - name: DD_AGENT_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: DD_TRACE_AGENT_URL
+              value: http://$(DD_AGENT_HOST):8126

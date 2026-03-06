@@ -1,0 +1,246 @@
+services:
+  zookeeper:
+    platform: linux/amd64
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    platform: linux/amd64
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_JMX_PORT: 9999
+      KAFKA_JMX_HOSTNAME: kafka
+    labels:
+      com.datadoghq.ad.check_names: '["kafka","kafka_consumer"]'
+      com.datadoghq.ad.init_configs: '[{"is_jmx": true, "collect_default_jvm_metrics": true},{}]'
+      com.datadoghq.ad.instances: '[{"host":"%%host%%","port":"9999"},{"kafka_connect_str":"kafka:9092","monitor_unlisted_consumer_groups":true}]'
+      com.datadoghq.ad.logs: '[{"source":"kafka","service":"kafka-broker"}]'
+    ports:
+      - "9092:9092"
+      - "9999:9999"
+
+  mq:
+    platform: linux/amd64
+    image: icr.io/ibm-messaging/mq:latest
+    container_name: ibm-mq
+    environment:
+      LICENSE: accept
+      MQ_QMGR_NAME: QM1
+      MQ_ENABLE_METRICS: "true"
+      MQSNOAUT: "yes"
+      MQ_APP_USER: app
+      MQ_APP_PASSWORD: passw0rd
+    labels:
+      com.datadoghq.ad.check_names: '["ibm_mq"]'
+      com.datadoghq.ad.init_configs: '[{}]'
+      com.datadoghq.ad.instances: '[{"channel":"DEV.APP.SVRCONN","queue_manager":"QM1","host":"%%host%%","port":"1414","queues":["DEV.QUEUE.1"],"username":"app","password":"passw0rd"}]'
+      com.datadoghq.ad.logs: '[{"source":"ibm_mq","service":"ibm-mq"}]'
+    ports:
+      - "1414:1414"
+      - "9443:9443"
+    volumes:
+      - mqdata:/mnt/mqm
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo 'dis qmgr' | runmqsc QM1 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  datadog-agent:
+    platform: linux/amd64
+    build:
+      context: ./DatadogAgent
+      dockerfile: Dockerfile
+    container_name: datadog-agent
+    environment:
+      DD_API_KEY: "${DD_API_KEY:-replace_me}"
+      DD_SITE: "${DD_SITE:-datadoghq.com}"
+      DD_APM_ENABLED: "true"
+      DD_APM_NON_LOCAL_TRAFFIC: "true"
+      DD_PROCESS_AGENT_ENABLED: "true"
+      DD_LOGS_ENABLED: "true"
+      DD_LOGS_CONFIG_USE_HTTP: "true"
+      DD_LOGS_CONFIG_LOGS_DD_URL: "agent-http-intake.logs.datadoghq.com:443"
+      DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL: "true"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_REMOTE_CONFIGURATION_ENABLED: "true"
+      DD_CONVERT_DD_SITE_FQDN_ENABLED: "false"
+      GODEBUG: "tls13=0,http2client=0"
+      MQ_INSTALLATION_PATH: "/opt/mqm"
+      LD_LIBRARY_PATH: "/opt/mqm/lib64:/opt/mqm/lib:/usr/lib/x86_64-linux-gnu"
+    ports:
+      - "8126:8126"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc/:/host/proc/:ro
+      - /sys/fs/cgroup/:/host/sys/fs/cgroup:ro
+
+  producer:
+    platform: linux/amd64
+    build:
+      context: ./ProducerService
+      dockerfile: Dockerfile
+    container_name: producer-service
+    depends_on:
+      mq:
+        condition: service_healthy
+      datadog-agent:
+        condition: service_started
+    environment:
+      MQ_HOST: mq
+      MQ_PORT: "1414"
+      MQ_CHANNEL: DEV.APP.SVRCONN
+      MQ_QUEUE_MANAGER: QM1
+      MQ_APP_USER: app
+      MQ_APP_PASSWORD: passw0rd
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: mq-producer
+      DD_VERSION: 1.0.0
+      DD_AGENT_HOST: datadog-agent
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+
+  consumer:
+    platform: linux/amd64
+    build:
+      context: ./ConsumerService
+      dockerfile: Dockerfile
+    depends_on:
+      mq:
+        condition: service_healthy
+      datadog-agent:
+        condition: service_started
+    environment:
+      MQ_HOST: mq
+      MQ_PORT: "1414"
+      MQ_CHANNEL: DEV.APP.SVRCONN
+      MQ_QUEUE_MANAGER: QM1
+      MQ_APP_USER: app
+      MQ_APP_PASSWORD: passw0rd
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: mq-processor
+      DD_VERSION: 1.0.0
+      DD_AGENT_HOST: datadog-agent
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+    deploy:
+      replicas: 3
+
+  java-mq-producer:
+    platform: linux/amd64
+    build:
+      context: ./JavaMqProducer
+      dockerfile: Dockerfile
+    depends_on:
+      mq:
+        condition: service_healthy
+      datadog-agent:
+        condition: service_started
+    environment:
+      MQ_HOST: mq
+      MQ_PORT: "1414"
+      MQ_CHANNEL: DEV.APP.SVRCONN
+      MQ_QUEUE_MANAGER: QM1
+      MQ_QUEUE_NAME: DEV.QUEUE.1
+      MQ_APP_USER: app
+      MQ_APP_PASSWORD: passw0rd
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: java-mq-producer
+      DD_VERSION: 1.0.0
+      DD_TRACE_AGENT_URL: http://datadog-agent:8126
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_LOGS_INJECTION: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+
+  java-mq-consumer:
+    platform: linux/amd64
+    build:
+      context: ./JavaMqConsumer
+      dockerfile: Dockerfile
+    depends_on:
+      mq:
+        condition: service_healthy
+      datadog-agent:
+        condition: service_started
+    environment:
+      MQ_HOST: mq
+      MQ_PORT: "1414"
+      MQ_CHANNEL: DEV.APP.SVRCONN
+      MQ_QUEUE_MANAGER: QM1
+      MQ_QUEUE_NAME: DEV.QUEUE.1
+      MQ_APP_USER: app
+      MQ_APP_PASSWORD: passw0rd
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: java-mq-consumer
+      DD_VERSION: 1.0.0
+      DD_TRACE_AGENT_URL: http://datadog-agent:8126
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_LOGS_INJECTION: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+
+  java-kafka-producer:
+    platform: linux/amd64
+    build:
+      context: ./JavaKafkaProducer
+      dockerfile: Dockerfile
+    depends_on:
+      - kafka
+      - datadog-agent
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_ORDERS_TOPIC: orders.v1
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: java-kafka-producer
+      DD_VERSION: 1.0.0
+      DD_TRACE_AGENT_URL: http://datadog-agent:8126
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_LOGS_INJECTION: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+
+  java-kafka-consumer:
+    platform: linux/amd64
+    build:
+      context: ./JavaKafkaConsumer
+      dockerfile: Dockerfile
+    depends_on:
+      - kafka
+      - datadog-agent
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_ORDERS_TOPIC: orders.v1
+      KAFKA_DLQ_TOPIC: orders.v1.dlq
+      KAFKA_GROUP_ID: orders-java-consumer
+      DD_ENV: demo-ibm-mq
+      DD_SERVICE: java-kafka-consumer
+      DD_VERSION: 1.0.0
+      DD_TRACE_AGENT_URL: http://datadog-agent:8126
+      DD_DATA_STREAMS_ENABLED: "true"
+      DD_LOGS_INJECTION: "true"
+      DD_RUNTIME_METRICS_ENABLED: "true"
+      DD_PROFILING_ENABLED: "true"
+
+volumes:
+  mqdata:
